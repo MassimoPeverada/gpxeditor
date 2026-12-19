@@ -93,6 +93,12 @@ python gpx_editor.py -inosm region-latest.osm.pbf -track raw_hike.gpx -outtrack 
 
 ---
 
+> [!TIP]
+> **Generate Topographic Georeferenced PDF Maps from Your Routed GPX Tracks:**
+> Once your track is snapped and saved, you can use [**osm2topopdf**](https://github.com/MassimoPeverada/osm2topopdf) (a companion offline cartographic PDF generator) to render your GPX routes (including Garmin `<gpxx:DisplayColor>`) over OpenStreetMap features and DTM contour lines into a printable, georeferenced topographic PDF map.
+
+---
+
 > [!WARNING]
 > **Routing Behavior & Safe Usage Guidelines:**
 > * **Do Not Plan Unknown Routes From Scratch:** This tool should **not** be used to manually design brand-new itineraries in unfamiliar terrain; manual drawing (`Close GPX`) is intended only for reconstructing routes that are already known and verified as safe.
