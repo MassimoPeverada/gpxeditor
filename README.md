@@ -108,6 +108,7 @@ python gpx_editor.py -inosm region-latest.osm.pbf -track raw_hike.gpx -outtrack 
 | :--- | :--- | :--- |
 | `-inosm <file>` | *(none)* | Optional path to local OpenStreetMap file (`.osm` or `.osm.pbf`). Automatically cropped to a `0.03°` margin around `-track` when provided. |
 | `-track <file>` | *(none)* | Optional path to input `.gpx` file. If it contains `<gpxed:ControlPoints>` metadata, it opens directly in edit mode without re-running auto-routing. |
+| `-origtrack <file>` | *(none)* | Optional path to original reference `.gpx` track to overlay as a dashed red line beneath the active track (interactive GUI mode only). |
 | `-outtrack <file>` | *(none)* | Headless batch mode: auto-routes `-track` on `-inosm` and saves the output `.gpx` directly without opening the GUI. |
 | `-color <name>` | *(from GPX)* | Sets or clears (`""`) Garmin `<gpxx:DisplayColor>` (`Black`, `DarkRed`, `DarkGreen`, `DarkYellow`, `DarkBlue`, `DarkMagenta`, `DarkCyan`, `LightGray`, `DarkGray`, `Red`, `Green`, `Yellow`, `Blue`, `Magenta`, `Cyan`, `White`). |
 | `-v`, `-version` | — | Prints program version and exits. |
@@ -117,10 +118,15 @@ python gpx_editor.py -inosm region-latest.osm.pbf -track raw_hike.gpx -outtrack 
 
 ## Interactive GUI Guide
 
+<p align="center">
+  <img src="assets/screenshot_gui.png" alt="OSM GPX Router Interactive GUI" width="100%">
+</p>
+
 ### Menu Bar (`File` / `File ▾`)
 - **Load OSM...**: Loads a local `.osm` or `.osm.pbf` map file (automatically snapping any already-loaded control points to the new map).
 - **Load GPX (Auto-Routing)...**: Imports a raw GPX track, runs the Dynamic Programming map-matcher, places control points at all intermediate junctions, and sets output filename to `<name>_osm.gpx`.
 - **Load GPX Routed (Edit)...**: Opens an existing routed GPX file preserving its exact saved geometry and control points without recalculating segments.
+- **Load Original GPX...**: Overlays any raw GPX track as a dashed red reference line beneath the active routed track for visual inspection without altering control points.
 - **Close GPX**: Clears the active track from the canvas so you can draw a brand-new route from scratch.
 - **Save GPX...**: Opens the save dialog with metadata and node-locking options.
 
@@ -204,11 +210,18 @@ This software is provided "as is", without warranty of any kind, express or impl
 
 OSM GPX Router relies on crowd-sourced OpenStreetMap data, which may contain inaccuracies, missing trails, or outdated road conditions. **Do not rely solely on these maps for navigation, mountaineering, or outdoor safety.** Always verify routes on the ground and carry official cartography and proper navigation equipment. The author assumes no responsibility or liability for any accidents, injuries, damages, or losses resulting from the use of this software.
 
-**No Affiliation:** `OSM GPX Router` is an independent open-source project and is not affiliated with, endorsed by, or sponsored by the OpenStreetMap Foundation (OSMF), Garmin Ltd., or the Free Software Foundation (FSF).
+**No Affiliation:** `OSM GPX Router` is an independent open-source project and is not affiliated with, endorsed by, or sponsored by the OpenStreetMap Foundation (OSMF), Garmin Ltd., Google LLC, or the Free Software Foundation (FSF). All trademarks and registered trademarks are the property of their respective owners.
 
 ---
 
 ## Changelog
+
+### v0.3-beta (2026-12-19 — source only)
+- **Reference GPX Overlay (`Load Original GPX...` & `-origtrack`):**
+  - Added `File -> Load Original GPX...` menu action and `-origtrack <file>` CLI option (interactive GUI mode) to overlay any raw GPX track as a dashed red reference line beneath the active routed track without modifying control points or recalculating segments.
+- **Automatic 4K / HiDPI Scaling & Global UI Multiplier:**
+  - Automatically doubles line widths, control-point marker sizes, snap radius, and top info/legend fonts when the window width exceeds `2560 px` (`HIDPI_WIDTH_THRESHOLD` / `HIDPI_SCALE_FACTOR = 2.0`), plus a configurable `BASE_UI_SCALE` global multiplier for custom sizing across all displays.
+
 
 ### v0.2-beta (2026-12-18)
 - **First public beta release:**

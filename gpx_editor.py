@@ -29,14 +29,17 @@ if sys.platform.startswith("win"):
         pass
 
 APP_NAME = "OSM GPX Router"
-APP_VERSION = "v0.2-beta"
+APP_VERSION = "v0.3-beta"
 PRESERVE_GPX_UNKNOWN_SEGMENTS = True
 MAX_DEVIATION_WITH_RETURN = 35.0  # Lunghezza minima (in metri, andata+ritorno) per conservare una deviazione cieca
 GPX_SAMPLE_STEP_M = 15.0  # Passo minimo (in metri) tra punti campionati dal GPX originale
 SNAP_MAX_DIST_M = 55.0    # Raggio massimo (in metri) per agganciare un punto GPX alla rete OSM
 SNAP_CANDIDATES_K = 12    # Numero massimo di nodi OSM candidati valutati per ogni punto GPX
-ALPHA_ROUTE = 0.42        # Trasparenza traccia routing (0.0 trasparente .. 1.0 opaco)
-ROUTE_LINEWIDTH = 5.5     # Larghezza traccia routing (effetto evidenziatore sopra i sentieri)
+ALPHA_ROUTE = 0.42            # Routing track transparency (0.0 transparent .. 1.0 opaque)
+ROUTE_LINEWIDTH = 5.5         # Routing track width (highlighter effect over trails)
+BASE_UI_SCALE = 1.0           # Global UI, line & font scale multiplier for all displays (1.0 = default)
+HIDPI_WIDTH_THRESHOLD = 2560  # Window width threshold (px) above which extra 4K/HiDPI scaling applies (> 2K)
+HIDPI_SCALE_FACTOR = 2.0      # Additional multiplier applied when window width > HIDPI_WIDTH_THRESHOLD
 _S = chr(47)
 _D = chr(46)
 GPXED_NS = f"https:{_S}{_S}osm2topopdf{_D}local{_S}xmlschemas{_S}GpxEditor{_S}v1"
@@ -767,7 +770,8 @@ class GPXEditor:
         self.undo_stack = list()
         self.redo_stack = list()
         self.dragging_idx = None
-        self.snap_threshold_px = 12
+        self.ui_scale = BASE_UI_SCALE
+        self.snap_threshold_px = int(12 * self.ui_scale)
         self.move_mode = False
         self.routing_mode = True
         self.manual_mode = manual_mode
@@ -781,7 +785,10 @@ class GPXEditor:
             self._draw_base_map()
             self._update_track_plot()
             if not self.graph.nodes:
-                self.ax.set_title("Use File -> Load OSM... to open a local map (.osm / .osm.pbf)", color="#2980b9", fontsize=10)
+                self.ax.set_title(
+                    "Use File -> Load OSM... to open a local map (.osm / .osm.pbf)",
+                    color="#2980b9", fontsize=10 * self.ui_scale
+                )
 
     def _compute_segment(self, i):
         p_start = self.control_pts[i]
@@ -867,6 +874,7 @@ class GPXEditor:
         if dists[min_idx] <= self.snap_threshold_px:
             return min_idx
         return None
+
     def _insert_deviation(self, event):
         if event.xdata is None or event.ydata is None:
             return
@@ -939,12 +947,12 @@ class GPXEditor:
         if mode:
             msg = "Disable Zoom / Pan (bottom-left toolbar) before inserting or moving points!"
             if self.ax.get_title() != msg:
-                self.ax.set_title(msg, color="#c0392b", fontweight="bold", fontsize=10)
+                self.ax.set_title(msg, color="#c0392b", fontweight="bold", fontsize=10 * self.ui_scale)
                 self.fig.canvas.draw_idle()
             return True
         else:
             if self.ax.get_title().startswith("Disable Zoom"):
-                self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10)
+                self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10 * self.ui_scale)
                 self.fig.canvas.draw_idle()
             return False
 
@@ -1154,6 +1162,7 @@ class GPXEditor:
                 file_menu.add_separator()
                 file_menu.add_command(label="Load GPX (Auto-Routing)...", state=gpx_state, command=lambda: self.on_load_gpx(skip_autoroute=False))
                 file_menu.add_command(label="Load GPX Routed (Edit)...", state=gpx_state, command=lambda: self.on_load_gpx(skip_autoroute=True))
+                file_menu.add_command(label="Load Original GPX...", command=lambda: self.on_load_original_gpx())
                 file_menu.add_command(label="Close GPX", state=gpx_state, command=lambda: self.on_close_gpx())
                 file_menu.add_separator()
                 file_menu.add_command(label="Save GPX...", command=lambda: self.on_save(None))
@@ -1228,6 +1237,27 @@ class GPXEditor:
             except Exception:
                 pass
 
+    def _apply_ui_scale(self):
+        self.snap_threshold_px = int(12 * self.ui_scale)
+        if getattr(self, "orig_line", None) is not None:
+            self.orig_line.set_linewidth(2.0 * self.ui_scale)
+        if getattr(self, "track_line", None) is not None:
+            self.track_line.set_linewidth(ROUTE_LINEWIDTH * self.ui_scale)
+        if getattr(self, "mid_scatter", None) is not None:
+            self.mid_scatter.set_sizes([28.0 * (self.ui_scale ** 2)])
+        if getattr(self, "start_scatter", None) is not None:
+            self.start_scatter.set_sizes([90.0 * (self.ui_scale ** 2)])
+        if getattr(self, "end_scatter", None) is not None:
+            self.end_scatter.set_sizes([90.0 * (self.ui_scale ** 2)])
+        if self.ax.get_legend() is not None:
+            self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
+        self.ax.tick_params(labelsize=9 * self.ui_scale)
+        if self.graph.nodes:
+            cur_xlim, cur_ylim = self.ax.get_xlim(), self.ax.get_ylim()
+            self._render_base_layer()
+            self.ax.set_xlim(cur_xlim)
+            self.ax.set_ylim(cur_ylim)
+
     def on_resize(self, event):
         if event is None or event.width <= 0 or event.height <= 0:
             return
@@ -1242,13 +1272,19 @@ class GPXEditor:
             pass
 
         w_px, h_px = event.width, event.height
-        btn_h = max(0.035, min(0.065, 36.0 / h_px))
+        new_scale = BASE_UI_SCALE * (HIDPI_SCALE_FACTOR if w_px > HIDPI_WIDTH_THRESHOLD else 1.0)
+        if new_scale != self.ui_scale:
+            self.ui_scale = new_scale
+            self._apply_ui_scale()
+
+        btn_h = max(0.035, min(0.065, (36.0 * BASE_UI_SCALE) / h_px))
         bottom_margin = btn_h + 0.045
-        left_margin = max(0.035, min(0.07, 55.0 / w_px))
+        left_margin = max(0.035, min(0.075, (55.0 * self.ui_scale) / w_px))
         right_margin = 1.0 - max(0.01, min(0.025, 18.0 / w_px))
+        top_margin = 1.0 - max(0.045, min(0.085, (36.0 * self.ui_scale) / h_px))
 
         self.fig.subplots_adjust(
-            bottom=bottom_margin, top=0.95, left=left_margin, right=right_margin
+            bottom=bottom_margin, top=top_margin, left=left_margin, right=right_margin
         )
 
         y_btn = 0.02
@@ -1276,10 +1312,11 @@ class GPXEditor:
             btn.ax.set_position([curr_x, y_btn, bw, btn_h])
             curr_x += bw + gap
 
-        font_sz = max(7.5, min(10.5, w_px / 145.0))
+        font_sz = max(7.5, min(11.0, w_px / 145.0)) * BASE_UI_SCALE
         for btn in buttons:
             btn.label.set_fontsize(font_sz)
         self.info_text.set_fontsize(max(7.5, font_sz - 0.5))
+        self.ax.title.set_fontsize(10 * self.ui_scale)
 
         self.fig.canvas.draw_idle()
 
@@ -1396,23 +1433,29 @@ class GPXEditor:
             for kind, polys in poly_groups.items():
                 if polys:
                     fc, ec = poly_styles[kind]
-                    pc = PolyCollection(polys, facecolors=fc, edgecolors=ec, linewidths=0.4, alpha=0.75, zorder=0, rasterized=True)
+                    pc = PolyCollection(
+                        polys, facecolors=fc, edgecolors=ec,
+                        linewidths=0.4 * self.ui_scale, alpha=0.75, zorder=0, rasterized=True
+                    )
                     self.ax.add_collection(pc)
                     self._base_artists.append(pc)
 
             for cat, segs in groups.items():
                 if segs:
                     color, lw, ls = styles[cat]
-                    lc = LineCollection(segs, colors=color, linewidths=lw, linestyles=ls, zorder=1, rasterized=True)
+                    lc = LineCollection(
+                        segs, colors=color, linewidths=lw * self.ui_scale,
+                        linestyles=ls, zorder=1, rasterized=True
+                    )
                     self.ax.add_collection(lc)
                     self._base_artists.append(lc)
 
         for p in self.graph.places:
             marker = '^' if p['type'] == 'peak' else 'o'
-            sc = self.ax.scatter(p['lon'], p['lat'], s=16, color='#2c3e50', marker=marker, zorder=2)
+            sc = self.ax.scatter(p['lon'], p['lat'], s=16 * (self.ui_scale ** 2), color='#2c3e50', marker=marker, zorder=2)
             tx = self.ax.text(
                 p['lon'], p['lat'], f" {p['name']}",
-                fontsize=7.5, color='#1a252f', fontweight='bold',
+                fontsize=7.5 * self.ui_scale, color='#1a252f', fontweight='bold',
                 bbox=dict(boxstyle='round,pad=0.12', facecolor='white', alpha=0.75, edgecolor='none'),
                 clip_on=True,
                 zorder=3
@@ -1433,19 +1476,20 @@ class GPXEditor:
             orig_lons = [p[1] for p in self.orig_pts]
             self.orig_line, = self.ax.plot(
                 orig_lons, orig_lats,
-                color='#e74c3c', linewidth=2.0, linestyle='--', alpha=0.85,
+                color='#e74c3c', linewidth=2.0 * self.ui_scale, linestyle='--', alpha=0.85,
                 zorder=4, label='Original GPX'
             )
 
         self.track_line, = self.ax.plot(
-            [], [], color='#0077cc', linewidth=ROUTE_LINEWIDTH, linestyle='-', alpha=ALPHA_ROUTE,
+            [], [], color='#0077cc', linewidth=ROUTE_LINEWIDTH * self.ui_scale, linestyle='-', alpha=ALPHA_ROUTE,
             solid_capstyle='round', solid_joinstyle='round',
             zorder=5, label='Routed Track'
         )
-        self.mid_scatter = self.ax.scatter([], [], color='#00a8ff', s=28, zorder=6, label='Control Points')
-        self.start_scatter = self.ax.scatter([], [], color='#2ecc71', s=90, edgecolors='black', zorder=7, label='Start')
-        self.end_scatter = self.ax.scatter([], [], color='#e74c3c', s=90, edgecolors='black', zorder=7, label='Finish')
-        self.ax.legend(loc='upper right', fontsize=8)
+        self.mid_scatter = self.ax.scatter([], [], color='#00a8ff', s=28 * (self.ui_scale ** 2), zorder=6, label='Control Points')
+        self.start_scatter = self.ax.scatter([], [], color='#2ecc71', s=90 * (self.ui_scale ** 2), edgecolors='black', zorder=7, label='Start')
+        self.end_scatter = self.ax.scatter([], [], color='#e74c3c', s=90 * (self.ui_scale ** 2), edgecolors='black', zorder=7, label='Finish')
+        self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
+
     def _reload_track_into_ui(
         self, track_pts, out_path, track_name, track_desc, track_color,
         control_data=None, gpx_links=None, trk_links=None, skip_autoroute=False
@@ -1455,7 +1499,7 @@ class GPXEditor:
             lons = [p[1] for p in track_pts]
             margin = 0.03
             bbox = (min(lats) - margin, min(lons) - margin, max(lats) + margin, max(lons) + margin)
-            self.ax.set_title("Cropping and loading OSM area...", color="#2980b9", fontsize=10)
+            self.ax.set_title("Cropping and loading OSM area...", color="#2980b9", fontsize=10 * self.ui_scale)
             self.fig.canvas.draw()
             self.graph = MapGraph(self.graph.osm_file, bbox)
             self._raster_cache = None
@@ -1504,12 +1548,12 @@ class GPXEditor:
             orig_lons = [p[1] for p in self.orig_pts]
             self.orig_line, = self.ax.plot(
                 orig_lons, orig_lats,
-                color='#e74c3c', linewidth=2.0, linestyle='--', alpha=0.85,
+                color='#e74c3c', linewidth=2.0 * self.ui_scale, linestyle='--', alpha=0.85,
                 zorder=4, label='Original GPX'
             )
 
-        self.ax.legend(loc='upper right', fontsize=8)
-        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10)
+        self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
+        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10 * self.ui_scale)
         self._update_track_plot(fast=False)
         self._update_window_title()
 
@@ -1528,7 +1572,7 @@ class GPXEditor:
         else:
             bbox = (-90.0, -180.0, 90.0, 180.0)
 
-        self.ax.set_title("Loading OSM map...", color="#2980b9", fontsize=10)
+        self.ax.set_title("Loading OSM map...", color="#2980b9", fontsize=10 * self.ui_scale)
         self.fig.canvas.draw()
         self.graph = MapGraph(chosen, bbox)
         if self.control_pts and self.graph.nodes:
@@ -1551,7 +1595,7 @@ class GPXEditor:
         if extent:
             self.ax.set_xlim(extent[0], extent[1])
             self.ax.set_ylim(extent[2], extent[3])
-        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10)
+        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10 * self.ui_scale)
         self.fig.canvas.draw_idle()
         self._update_window_title()
 
@@ -1591,6 +1635,52 @@ class GPXEditor:
             skip_autoroute=skip_autoroute
         )
 
+    def on_load_original_gpx(self, gpx_file=None):
+        if not gpx_file:
+            chosen = filedialog.askopenfilename(
+                title="Load Original GPX (Reference Overlay)",
+                filetypes=[("GPX Files", "*.gpx"), ("All Files", "*.*")]
+            )
+            if not chosen:
+                return
+            gpx_file = chosen
+
+        try:
+            ref_pts, _, _, _, _, _, _ = load_gpx_data(gpx_file)
+        except Exception as exc:
+            messagebox.showerror(
+                "GPX Read Error",
+                f"Unable to read GPX file (empty file or invalid XML):\n{gpx_file}\n\nDetails: {exc}",
+            )
+            return
+
+        if not ref_pts:
+            messagebox.showwarning("Empty GPX", "No track points found in the selected GPX file.")
+            return
+
+        self.orig_pts = list(ref_pts)
+        if self.orig_line is not None:
+            try:
+                self.orig_line.remove()
+            except Exception:
+                pass
+            self.orig_line = None
+
+        orig_lats = [p[0] for p in self.orig_pts]
+        orig_lons = [p[1] for p in self.orig_pts]
+        self.orig_line, = self.ax.plot(
+            orig_lons, orig_lats,
+            color='#e74c3c', linewidth=2.0 * self.ui_scale, linestyle='--', alpha=0.85,
+            zorder=4, label='Original GPX'
+        )
+
+        if not self.graph.nodes and not self.points:
+            self.ax.set_xlim(min(orig_lons) - 0.01, max(orig_lons) + 0.01)
+            self.ax.set_ylim(min(orig_lats) - 0.01, max(orig_lats) + 0.01)
+
+        self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
+        self.fig.canvas.draw_idle()
+
     def on_close_gpx(self):
         if self.orig_line is not None:
             try:
@@ -1621,10 +1711,11 @@ class GPXEditor:
         else:
             self.output_path = "new_track.gpx"
 
-        self.ax.legend(loc='upper right', fontsize=8)
-        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10)
+        self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
+        self.ax.set_title(self.default_title, color="black", fontweight="normal", fontsize=10 * self.ui_scale)
         self._update_track_plot(fast=False)
         self._update_window_title()
+
     def _add_missing_nodes(self):
         if len(self.control_pts) < 2 or not self.graph.nodes:
             return 0
@@ -1752,7 +1843,7 @@ class GPXEditor:
         self.ax.set_title(
             f"Saved to {os.path.basename(self.output_path)}{extra_msg}!",
             color="green",
-            fontsize=11,
+            fontsize=11 * self.ui_scale,
         )
         self.fig.canvas.draw_idle()
         self._update_window_title()
@@ -1876,6 +1967,8 @@ def main():
                         help="Optional path to local OpenStreetMap file (.osm / .osm.pbf)")
     parser.add_argument('-track', required=False, default=None,
                         help="Optional path to input GPX track (.gpx)")
+    parser.add_argument('-origtrack', required=False, default=None,
+                        help="Optional path to original reference GPX track to display in dashed red (GUI mode only)")
     parser.add_argument('-outtrack', required=False, default=None,
                         help="Headless batch mode: auto-route and save GPX directly without opening GUI")
     parser.add_argument('-color', required=False, default=None,
@@ -1957,6 +2050,10 @@ def main():
             control_data=control_data, gpx_links=gpx_links, trk_links=trk_links,
             skip_autoroute=has_ed
         )
+        if args.origtrack:
+            if not os.path.exists(args.origtrack):
+                sys.exit(f"Error: Original GPX file not found: {args.origtrack}")
+            editor.on_load_original_gpx(args.origtrack)
         plt.show()
 
 if __name__ == '__main__':
