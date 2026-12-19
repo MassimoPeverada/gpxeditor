@@ -239,14 +239,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install system tools, Tkinter & GitHub CLI
+      - name: Install system tools & Tkinter
         run: |
-          apt-get update && apt-get install -y --no-install-recommends zip binutils curl gpg python3-tk tk-dev tcl-dev
-          mkdir -p -m 755 /etc/apt/keyrings
-          curl -fsSL https://github.com | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
-          chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://github.com stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
-          apt-get update && apt-get install -y gh
+          apt-get update && apt-get install -y --no-install-recommends zip binutils python3-tk tk-dev tcl-dev
 
       - name: Install Python dependencies & build
         run: |
@@ -309,8 +304,15 @@ jobs:
           name: gpxeditor-rpi5-bookworm-arm64-portable
           path: gpxeditor-rpi5-bookworm-arm64-portable.zip
 
+  publish-rpi5:
+    needs: build-rpi5-bookworm
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' || github.event.inputs.tag != ''
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: gpxeditor-rpi5-bookworm-arm64-portable
       - name: Attach ZIP to Release
-        if: github.event_name == 'release' || github.event.inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
