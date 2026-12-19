@@ -1,1 +1,318 @@
-#temp
+name: Build & Publish Portable Releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (es. v0.2-beta - lascia vuoto per sola build)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onedir --console --collect-submodules matplotlib.backends --hidden-import tkinter --name gpx_editor-onedir gpx_editor.py
+      - name: Prepare package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path package
+          Copy-Item -Recurse dist\gpx_editor-onedir\* package\
+          Get-ChildItem -Path . -Filter *.txt -File | Where-Object { $_.Name -ne "requirements.txt" } | Copy-Item -Destination package\
+          if (Test-Path LICENSE) { Copy-Item LICENSE package\ }
+          if (Test-Path README.md) { Copy-Item README.md package\ }
+          if (Test-Path doc) { Copy-Item -Recurse doc package\ }
+          if (Test-Path docs) { Copy-Item -Recurse docs package\ }
+      - name: Generate third-party licenses
+        shell: python
+        run: |
+          import importlib.metadata as md, os, glob
+          out = ["THIRD-PARTY PYTHON PACKAGES & FULL LICENSES\n", "=" * 60 + "\n\n"]
+          seen = set()
+          skip = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib"}
+          for d in sorted(md.distributions(), key=lambda x: (x.metadata["Name"] or "").lower()):
+              name = d.metadata["Name"]
+              if not name or name.lower() in seen or name.lower() in skip:
+                  continue
+              seen.add(name.lower())
+              lic = d.metadata.get("License-Expression") or d.metadata.get("License") or ""
+              lic_line = lic.splitlines()[0].strip() if lic else ""
+              if not lic_line or len(lic_line) > 60 or lic_line.startswith("="):
+                  cls = [c.split("::")[-1].strip() for c in d.metadata.get_all("Classifier", []) if c.startswith("License ::")]
+                  lic_line = "; ".join(cls) or "See full license text below"
+              out.append(f"{'=' * 60}\nPACKAGE: {name} ({d.version})\nLICENSE: {lic_line}\n{'-' * 60}\n")
+              dist_dir = str(d._path)
+              candidates = glob.glob(os.path.join(dist_dir, "*")) + glob.glob(os.path.join(dist_dir, "licenses", "*"))
+              found = []
+              for p in sorted(candidates):
+                  if os.path.isfile(p) and os.path.basename(p).upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+                      try:
+                          txt = open(p, encoding="utf-8", errors="ignore").read().strip()
+                          if txt:
+                              found.append(txt)
+                      except Exception:
+                          pass
+              if not found and lic and len(lic.splitlines()) > 1:
+                  found.append(lic.strip())
+              out.append(("\n\n".join(found) if found else "(See package metadata)") + "\n\n")
+          with open("package/THIRD_PARTY_LICENSES.txt", "w", encoding="utf-8") as fp:
+              fp.writelines(out)
+      - name: Create ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path package\* -DestinationPath gpxeditor-windows-x64-portable-onedir.zip -Force
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gpxeditor-windows-x64-portable-onedir
+          path: gpxeditor-windows-x64-portable-onedir.zip
+      - name: Attach ZIP to Release
+        if: github.event_name == 'release' || github.event.inputs.tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          gh release upload "$env:TARGET_TAG" gpxeditor-windows-x64-portable-onedir.zip --repo "${{ github.repository }}" --clobber
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install system Tkinter dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk tk-dev tcl-dev
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onedir --console --collect-submodules matplotlib.backends --hidden-import tkinter --name gpx_editor-onedir gpx_editor.py
+      - name: Prepare package
+        run: |
+          mkdir -p package
+          cp -r dist/gpx_editor-onedir/* package/
+          find . -maxdepth 1 -name "*.txt" ! -name "requirements.txt" -exec cp {} package/ \;
+          if [ -f "LICENSE" ]; then cp LICENSE package/; fi
+          if [ -f "README.md" ]; then cp README.md package/; fi
+          if [ -d "doc" ]; then cp -r doc package/; fi
+          if [ -d "docs" ]; then cp -r docs package/; fi
+      - name: Generate third-party licenses
+        shell: python
+        run: |
+          import importlib.metadata as md, os, glob
+          out = ["THIRD-PARTY PYTHON PACKAGES & FULL LICENSES\n", "=" * 60 + "\n\n"]
+          seen = set()
+          skip = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib"}
+          for d in sorted(md.distributions(), key=lambda x: (x.metadata["Name"] or "").lower()):
+              name = d.metadata["Name"]
+              if not name or name.lower() in seen or name.lower() in skip:
+                  continue
+              seen.add(name.lower())
+              lic = d.metadata.get("License-Expression") or d.metadata.get("License") or ""
+              lic_line = lic.splitlines()[0].strip() if lic else ""
+              if not lic_line or len(lic_line) > 60 or lic_line.startswith("="):
+                  cls = [c.split("::")[-1].strip() for c in d.metadata.get_all("Classifier", []) if c.startswith("License ::")]
+                  lic_line = "; ".join(cls) or "See full license text below"
+              out.append(f"{'=' * 60}\nPACKAGE: {name} ({d.version})\nLICENSE: {lic_line}\n{'-' * 60}\n")
+              dist_dir = str(d._path)
+              candidates = glob.glob(os.path.join(dist_dir, "*")) + glob.glob(os.path.join(dist_dir, "licenses", "*"))
+              found = []
+              for p in sorted(candidates):
+                  if os.path.isfile(p) and os.path.basename(p).upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+                      try:
+                          txt = open(p, encoding="utf-8", errors="ignore").read().strip()
+                          if txt:
+                              found.append(txt)
+                      except Exception:
+                          pass
+              if not found and lic and len(lic.splitlines()) > 1:
+                  found.append(lic.strip())
+              out.append(("\n\n".join(found) if found else "(See package metadata)") + "\n\n")
+          with open("package/THIRD_PARTY_LICENSES.txt", "w", encoding="utf-8") as fp:
+              fp.writelines(out)
+      - name: Create ZIP
+        run: |
+          chmod +x package/gpx_editor-onedir
+          cd package && zip -r ../gpxeditor-linux-x86_64-portable-onedir.zip .
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gpxeditor-linux-x86_64-portable-onedir
+          path: gpxeditor-linux-x86_64-portable-onedir.zip
+      - name: Attach ZIP to Release
+        if: github.event_name == 'release' || github.event.inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          gh release upload "$TARGET_TAG" gpxeditor-linux-x86_64-portable-onedir.zip --repo "${{ github.repository }}" --clobber
+  build-linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install system Tkinter dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk tk-dev tcl-dev
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onedir --console --collect-submodules matplotlib.backends --hidden-import tkinter --name gpx_editor-onedir gpx_editor.py
+      - name: Prepare package
+        run: |
+          mkdir -p package
+          cp -r dist/gpx_editor-onedir/* package/
+          find . -maxdepth 1 -name "*.txt" ! -name "requirements.txt" -exec cp {} package/ \;
+          if [ -f "LICENSE" ]; then cp LICENSE package/; fi
+          if [ -f "README.md" ]; then cp README.md package/; fi
+          if [ -d "doc" ]; then cp -r doc package/; fi
+          if [ -d "docs" ]; then cp -r docs package/; fi
+      - name: Generate third-party licenses
+        shell: python
+        run: |
+          import importlib.metadata as md, os, glob
+          out = ["THIRD-PARTY PYTHON PACKAGES & FULL LICENSES\n", "=" * 60 + "\n\n"]
+          seen = set()
+          skip = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib"}
+          for d in sorted(md.distributions(), key=lambda x: (x.metadata["Name"] or "").lower()):
+              name = d.metadata["Name"]
+              if not name or name.lower() in seen or name.lower() in skip:
+                  continue
+              seen.add(name.lower())
+              lic = d.metadata.get("License-Expression") or d.metadata.get("License") or ""
+              lic_line = lic.splitlines()[0].strip() if lic else ""
+              if not lic_line or len(lic_line) > 60 or lic_line.startswith("="):
+                  cls = [c.split("::")[-1].strip() for c in d.metadata.get_all("Classifier", []) if c.startswith("License ::")]
+                  lic_line = "; ".join(cls) or "See full license text below"
+              out.append(f"{'=' * 60}\nPACKAGE: {name} ({d.version})\nLICENSE: {lic_line}\n{'-' * 60}\n")
+              dist_dir = str(d._path)
+              candidates = glob.glob(os.path.join(dist_dir, "*")) + glob.glob(os.path.join(dist_dir, "licenses", "*"))
+              found = []
+              for p in sorted(candidates):
+                  if os.path.isfile(p) and os.path.basename(p).upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+                      try:
+                          txt = open(p, encoding="utf-8", errors="ignore").read().strip()
+                          if txt:
+                              found.append(txt)
+                      except Exception:
+                          pass
+              if not found and lic and len(lic.splitlines()) > 1:
+                  found.append(lic.strip())
+              out.append(("\n\n".join(found) if found else "(See package metadata)") + "\n\n")
+          with open("package/THIRD_PARTY_LICENSES.txt", "w", encoding="utf-8") as fp:
+              fp.writelines(out)
+      - name: Create ZIP
+        run: |
+          chmod +x package/gpx_editor-onedir
+          cd package && zip -r ../gpxeditor-linux-arm64-portable-onedir.zip .
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gpxeditor-linux-arm64-portable-onedir
+          path: gpxeditor-linux-arm64-portable-onedir.zip
+      - name: Attach ZIP to Release
+        if: github.event_name == 'release' || github.event.inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          gh release upload "$TARGET_TAG" gpxeditor-linux-arm64-portable-onedir.zip --repo "${{ github.repository }}" --clobber
+
+  build-rpi5-bookworm:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: python:3.13-bookworm
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install system tools, Tkinter & GitHub CLI
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends zip binutils curl gpg python3-tk tk-dev tcl-dev
+          mkdir -p -m 755 /etc/apt/keyrings
+          curl -fsSL https://github.com | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null
+          chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://github.com stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null
+          apt-get update && apt-get install -y gh
+
+      - name: Install Python dependencies & build
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --onedir --console --collect-submodules matplotlib.backends --hidden-import tkinter --name gpx_editor-onedir gpx_editor.py
+
+      - name: Prepare package
+        run: |
+          mkdir -p package
+          cp -r dist/gpx_editor-onedir/* package/
+          find . -maxdepth 1 -name "*.txt" ! -name "requirements.txt" -exec cp {} package/ \;
+          if [ -f "LICENSE" ]; then cp LICENSE package/; fi
+          if [ -f "README.md" ]; then cp README.md package/; fi
+          if [ -d "doc" ]; then cp -r doc package/; fi
+          if [ -d "docs" ]; then cp -r docs package/; fi
+
+      - name: Generate third-party licenses
+        shell: python
+        run: |
+          import importlib.metadata as md, os, glob
+          out = ["THIRD-PARTY PYTHON PACKAGES & FULL LICENSES\n", "=" * 60 + "\n\n"]
+          seen = set()
+          skip = {"pip", "setuptools", "wheel", "pyinstaller", "pyinstaller-hooks-contrib"}
+          for d in sorted(md.distributions(), key=lambda x: (x.metadata["Name"] or "").lower()):
+              name = d.metadata["Name"]
+              if not name or name.lower() in seen or name.lower() in skip:
+                  continue
+              seen.add(name.lower())
+              lic = d.metadata.get("License-Expression") or d.metadata.get("License") or ""
+              lic_line = lic.splitlines()[0].strip() if lic else ""
+              if not lic_line or len(lic_line) > 60 or lic_line.startswith("="):
+                  cls = [c.split("::")[-1].strip() for c in d.metadata.get_all("Classifier", []) if c.startswith("License ::")]
+                  lic_line = "; ".join(cls) or "See full license text below"
+              out.append(f"{'=' * 60}\nPACKAGE: {name} ({d.version})\nLICENSE: {lic_line}\n{'-' * 60}\n")
+              dist_dir = str(d._path)
+              candidates = glob.glob(os.path.join(dist_dir, "*")) + glob.glob(os.path.join(dist_dir, "licenses", "*"))
+              found = []
+              for p in sorted(candidates):
+                  if os.path.isfile(p) and os.path.basename(p).upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE")):
+                      try:
+                          txt = open(p, encoding="utf-8", errors="ignore").read().strip()
+                          if txt:
+                              found.append(txt)
+                      except Exception:
+                          pass
+              if not found and lic and len(lic.splitlines()) > 1:
+                  found.append(lic.strip())
+              out.append(("\n\n".join(found) if found else "(See package metadata)") + "\n\n")
+          with open("package/THIRD_PARTY_LICENSES.txt", "w", encoding="utf-8") as fp:
+              fp.writelines(out)
+
+      - name: Create ZIP
+        run: |
+          chmod +x package/gpx_editor-onedir
+          cd package && zip -r ../gpxeditor-rpi5-bookworm-arm64-portable.zip .
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: gpxeditor-rpi5-bookworm-arm64-portable
+          path: gpxeditor-rpi5-bookworm-arm64-portable.zip
+
+      - name: Attach ZIP to Release
+        if: github.event_name == 'release' || github.event.inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          gh release upload "$TARGET_TAG" gpxeditor-rpi5-bookworm-arm64-portable.zip --repo "${{ github.repository }}" --clobber
