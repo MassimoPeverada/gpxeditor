@@ -29,7 +29,7 @@ if sys.platform.startswith("win"):
         pass
 
 APP_NAME = "OSM GPX Router"
-APP_VERSION = "v0.3-beta"
+APP_VERSION = "v0.4-beta"
 PRESERVE_GPX_UNKNOWN_SEGMENTS = True
 MAX_DEVIATION_WITH_RETURN = 35.0  # Lunghezza minima (in metri, andata+ritorno) per conservare una deviazione cieca
 GPX_SAMPLE_STEP_M = 15.0  # Passo minimo (in metri) tra punti campionati dal GPX originale
@@ -125,53 +125,66 @@ class OSMHandler(osmium.SimpleHandler):
                     self.places.append({'lat': lat, 'lon': lon, 'name': label, 'type': 'peak'})
 
     def way(self, w):
-        hw = w.tags.get('highway')
-        nat = w.tags.get('natural')
-        lu = w.tags.get('landuse')
-        ww = w.tags.get('waterway')
-        lei = w.tags.get('leisure')
+      hw = w.tags.get('highway')
+      am = w.tags.get('amenity')
+      nat = w.tags.get('natural')
+      lu = w.tags.get('landuse')
+      ww = w.tags.get('waterway')
+      lei = w.tags.get('leisure')
+      area_tag = w.tags.get('area')
 
-        poly_kind = None
-        if not hw:
-            if nat in ('wood', 'scrub') or lu in ('forest', 'orchard', 'vineyard'):
-                poly_kind = 'forest'
-            elif lu in ('meadow', 'grass', 'village_green') or lei in ('park', 'nature_reserve'):
-                poly_kind = 'meadow'
-            elif nat == 'water' or ww == 'riverbank' or lu in ('reservoir', 'basin'):
-                poly_kind = 'water'
-            else:
-                return
-        elif hw in ('motorway', 'motorway_link', 'proposed', 'construction'):
-            return
+      # Consider parking areas as navigable ways too
+      is_parking = am == 'parking'
+      if not hw and is_parking:
+        hw = 'parking'
 
-        node_ids = []
-        any_inside = False
-        for nd in w.nodes:
-            if nd.location.valid():
-                lat, lon = nd.location.lat, nd.location.lon
-                self.nodes[nd.ref] = (lat, lon)
-                node_ids.append(nd.ref)
-                if self._in_bbox(lat, lon):
-                    any_inside = True
-            elif nd.ref in self.nodes:
-                lat, lon = self.nodes[nd.ref]
-                node_ids.append(nd.ref)
-                if self._in_bbox(lat, lon):
-                    any_inside = True
+      poly_kind = None
+      if not hw:
+        if nat in ('wood', 'scrub') or lu in ('forest', 'orchard', 'vineyard'):
+          poly_kind = 'forest'
+        elif lu in ('meadow', 'grass', 'village_green') or lei in (
+            'park',
+            'nature_reserve',
+        ):
+          poly_kind = 'meadow'
+        elif nat == 'water' or ww == 'riverbank' or lu in ('reservoir', 'basin'):
+          poly_kind = 'water'
+        else:
+          return
+      elif hw in ('motorway', 'motorway_link', 'proposed', 'construction'):
+        return
 
-        if not any_inside:
-            return
+      node_ids = []
+      any_inside = False
+      for nd in w.nodes:
+        if nd.location.valid():
+          lat, lon = nd.location.lat, nd.location.lon
+          self.nodes[nd.ref] = (lat, lon)
+          node_ids.append(nd.ref)
+          if self._in_bbox(lat, lon):
+            any_inside = True
+        elif nd.ref in self.nodes:
+          lat, lon = self.nodes[nd.ref]
+          node_ids.append(nd.ref)
+          if self._in_bbox(lat, lon):
+            any_inside = True
 
-        if hw and len(node_ids) >= 2:
-            self.ways.append({
-                'nodes': node_ids,
-                'highway': hw,
-                'name': w.tags.get('name', '')
-            })
-            self.used_node_ids.update(node_ids)
-        elif poly_kind and len(node_ids) >= 3:
-            coords = [(self.nodes[nid][1], self.nodes[nid][0]) for nid in node_ids]
-            self.polygons.append({'coords': coords, 'kind': poly_kind})
+      if not any_inside:
+        return
+
+      if hw and len(node_ids) >= 2:
+        is_closed = len(node_ids) >= 4 and node_ids[0] == node_ids[-1]
+        is_area = is_closed and (is_parking or area_tag == 'yes')
+        self.ways.append({
+            'nodes': node_ids,
+            'highway': hw,
+            'name': w.tags.get('name', ''),
+            'is_area': is_area,
+        })
+        self.used_node_ids.update(node_ids)
+      elif poly_kind and len(node_ids) >= 3:
+        coords = [(self.nodes[nid][1], self.nodes[nid][0]) for nid in node_ids]
+        self.polygons.append({'coords': coords, 'kind': poly_kind})
 
 
 class MapGraph:
@@ -226,16 +239,47 @@ class MapGraph:
         neighbor_sets = {nid: set() for nid in self.nodes}
 
         for w in self.ways:
-            nlist = w['nodes']
-            for i in range(len(nlist) - 1):
-                u, v = nlist[i], nlist[i + 1]
+          nlist = w['nodes']
+          for i in range(len(nlist) - 1):
+            u, v = nlist[i], nlist[i + 1]
+            if v in neighbor_sets[u]:
+              continue
+            lat1, lon1 = self.nodes[u]
+            lat2, lon2 = self.nodes[v]
+            dist = haversine(lat1, lon1, lat2, lon2)
+            self.adj[u].append((v, dist))
+            self.adj[v].append((u, dist))
+            neighbor_sets[u].add(v)
+            neighbor_sets[v].add(u)
+
+          # For navigable areas (parking, pedestrian squares, area=yes), add direct straight
+          # chords between perimeter nodes so routing cuts straight across from entry to exit
+          if w.get('is_area') and len(nlist) >= 4:
+            ring_nids = list(dict.fromkeys(nlist[:-1]))
+            if 3 <= len(ring_nids) <= 80:
+              poly = Polygon(
+                  [(self.nodes[nid][1], self.nodes[nid][0]) for nid in nlist]
+              )
+              if not poly.is_valid:
+                poly = poly.buffer(0)
+              poly_buffered = poly.buffer(1e-7) if not poly.is_empty else None
+              for idx_a in range(len(ring_nids)):
+                u = ring_nids[idx_a]
                 lat1, lon1 = self.nodes[u]
-                lat2, lon2 = self.nodes[v]
-                dist = haversine(lat1, lon1, lat2, lon2)
-                self.adj[u].append((v, dist))
-                self.adj[v].append((u, dist))
-                neighbor_sets[u].add(v)
-                neighbor_sets[v].add(u)
+                for idx_b in range(idx_a + 1, len(ring_nids)):
+                  v = ring_nids[idx_b]
+                  if v in neighbor_sets[u]:
+                    continue
+                  lat2, lon2 = self.nodes[v]
+                  if poly_buffered is not None:
+                    chord = LineString([(lon1, lat1), (lon2, lat2)])
+                    if not poly_buffered.contains(chord):
+                      continue
+                  dist = haversine(lat1, lon1, lat2, lon2)
+                  self.adj[u].append((v, dist))
+                  self.adj[v].append((u, dist))
+                  neighbor_sets[u].add(v)
+                  neighbor_sets[v].add(u)
 
         self.node_ids = list(self.nodes.keys())
         if self.node_ids:
@@ -622,18 +666,34 @@ class GPXEditor:
             self._finish_init(headless, manual_mode=False)
             return
 
+        # Detect sharp U-turns / turnaround tips in the recorded GPX track
+        turnaround_indices = set()
+        for i in range(1, len(track_pts) - 1):
+            p_prev = track_pts[i - 1]
+            p_curr = track_pts[i]
+            p_next = track_pts[i + 1]
+            v1_lat, v1_lon = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
+            v2_lat, v2_lon = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+            n1 = math.hypot(v1_lat, v1_lon)
+            n2 = math.hypot(v2_lat, v2_lon)
+            if n1 > 0 and n2 > 0:
+                cos_ang = (v1_lat * v2_lat + v1_lon * v2_lon) / (n1 * n2)
+                if cos_ang < -0.76:
+                    turnaround_indices.add(i)
+
         samples = list()
         last_idx = -1
         for i, (lat, lon) in enumerate(track_pts):
             is_end = (i == 0 or i == len(track_pts) - 1)
-            if not is_end and last_idx >= 0:
+            is_turn = (i in turnaround_indices)
+            if not is_end and not is_turn and last_idx >= 0:
                 if haversine(track_pts[last_idx][0], track_pts[last_idx][1], lat, lon) < GPX_SAMPLE_STEP_M:
                     continue
             cands = self.graph.snap_candidates(lat, lon, max_dist_m=SNAP_MAX_DIST_M, k=SNAP_CANDIDATES_K)
             if cands:
                 samples.append((i, (lat, lon), cands))
                 last_idx = i
-            elif is_end or PRESERVE_GPX_UNKNOWN_SEGMENTS:
+            elif is_end or is_turn or PRESERVE_GPX_UNKNOWN_SEGMENTS:
                 samples.append((i, (lat, lon), [((lat, lon), None, 0.0)]))
                 last_idx = i
 
@@ -716,6 +776,9 @@ class GPXEditor:
                 n = len(raw_nids)
                 for k in range(n - 2):
                     if raw_nids[k] is None:
+                        continue
+                    # Only prune spur deviations at actual junctions (> 2 connected edges)
+                    if len(self.graph.adj.get(raw_nids[k], [])) <= 2:
                         continue
                     for m in range(k + 2, min(n, k + 6)):
                         if raw_nids[k] == raw_nids[m]:
@@ -847,6 +910,14 @@ class GPXEditor:
         clons = [p[1] for p in self.control_pts]
         self.start_scatter.set_offsets([[clons[0], clats[0]]])
         self.end_scatter.set_offsets([[clons[-1], clats[-1]]])
+        is_loop = len(self.control_pts) >= 3 and (
+            haversine(clats[0], clons[0], clats[-1], clons[-1]) < 3.0
+        )
+        half_path = getattr(self, "_half_circle_path", None)
+        if is_loop and half_path is not None:
+          self.end_scatter.set_paths([half_path])
+        else:
+          self.end_scatter.set_paths([self.start_scatter.get_paths()[0]])
 
         if len(self.control_pts) > 2:
             mid_offsets = np.column_stack([clons[1:-1], clats[1:-1]])
@@ -870,9 +941,11 @@ class GPXEditor:
         pts_data = np.array([[p[1], p[0]] for p in self.control_pts])
         pts_px = self.ax.transData.transform(pts_data)
         dists = np.hypot(pts_px[:, 0] - event.x, pts_px[:, 1] - event.y)
-        min_idx = int(np.argmin(dists))
-        if dists[min_idx] <= self.snap_threshold_px:
-            return min_idx
+        min_dist = float(np.min(dists))
+        if min_dist <= self.snap_threshold_px:
+            # When Start (0) and Finish (last) overlap, prefer Finish (highest index)
+            candidates = np.where(dists <= min_dist + 1.0)[0]
+            return int(candidates[-1])
         return None
 
     def _insert_deviation(self, event):
@@ -1009,12 +1082,20 @@ class GPXEditor:
         nid_curr = self.control_nids[idx]
 
         dup_idx = None
-        for j, (pt_j, nid_j) in enumerate(zip(self.control_pts, self.control_nids)):
-            if j == idx:
-                continue
-            if (nid_curr is not None and nid_curr == nid_j) or haversine(pt_curr[0], pt_curr[1], pt_j[0], pt_j[1]) < 3.0:
-                dup_idx = j
-                break
+        last_idx = len(self.control_pts) - 1
+        for j, (pt_j, nid_j) in enumerate(
+            zip(self.control_pts, self.control_nids)
+        ):
+          if j == idx:
+            continue
+          # Allow start (0) and finish (last_idx) to overlap on loop tracks
+          if {idx, j} == {0, last_idx} and len(self.control_pts) >= 3:
+            continue
+          if (nid_curr is not None and nid_curr == nid_j) or haversine(
+              pt_curr[0], pt_curr[1], pt_j[0], pt_j[1]
+          ) < 3.0:
+            dup_idx = j
+            break
 
         if dup_idx is not None:
             self.control_pts.pop(dup_idx)
@@ -1485,9 +1566,42 @@ class GPXEditor:
             solid_capstyle='round', solid_joinstyle='round',
             zorder=5, label='Routed Track'
         )
-        self.mid_scatter = self.ax.scatter([], [], color='#00a8ff', s=28 * (self.ui_scale ** 2), zorder=6, label='Control Points')
-        self.start_scatter = self.ax.scatter([], [], color='#2ecc71', s=90 * (self.ui_scale ** 2), edgecolors='black', zorder=7, label='Start')
-        self.end_scatter = self.ax.scatter([], [], color='#e74c3c', s=90 * (self.ui_scale ** 2), edgecolors='black', zorder=7, label='Finish')
+        from matplotlib.path import Path
+
+        theta = np.linspace(-np.pi / 2.0, np.pi / 2.0, 25)
+        verts = 0.5 * np.vstack(
+            [np.column_stack([np.cos(theta), np.sin(theta)]), [0.0, -1.0]]
+        )
+        codes = (
+            [Path.MOVETO] + [Path.LINETO] * (len(theta) - 1) + [Path.CLOSEPOLY]
+        )
+        self._half_circle_path = Path(verts, codes)
+        self.mid_scatter = self.ax.scatter(
+            [],
+            [],
+            color='#00a8ff',
+            s=28 * (self.ui_scale**2),
+            zorder=6,
+            label='Control Points',
+        )
+        self.start_scatter = self.ax.scatter(
+            [],
+            [],
+            color='#2ecc71',
+            s=90 * (self.ui_scale**2),
+            edgecolors='black',
+            zorder=7,
+            label='Start',
+        )
+        self.end_scatter = self.ax.scatter(
+            [],
+            [],
+            color='#e74c3c',
+            s=90 * (self.ui_scale**2),
+            edgecolors='black',
+            zorder=8,
+            label='Finish',
+        )
         self.ax.legend(loc='upper right', fontsize=8 * self.ui_scale)
 
     def _reload_track_into_ui(

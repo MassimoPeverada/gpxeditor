@@ -141,7 +141,7 @@ python gpx_editor.py -inosm region-latest.osm.pbf -track raw_hike.gpx -outtrack 
 - **`Mode: Routing` / `Mode: P2P`**:
   - **`Mode: Routing`**: Snaps inserted or dragged points to the nearest OSM node within `50 m` and routes along the network.
   - **`Mode: P2P`**: Places points at exact cursor coordinates without snapping, creating straight off-trail segments locked against auto-routing.
-- **`Move: OFF` / `Move: ON`**: Enables dragging existing control points. Dropping a control point onto (or within `3 m` of) another control point automatically merges them into a single node.
+- **`Move: OFF` / `Move: ON`**: Enables dragging existing control points. Dropping an intermediate control point onto (or within `3 m` of) another node merges them into one, whereas overlapping `Start` and `Finish` closes a loop track with a split green/red marker (preferring `Finish` when dragged again).
 - **`Undo` / `Redo`**: Full `Undo` and `Redo` stack for all point insertions, moves, merges, and deletions.
 - **`Save GPX`**: Opens the save confirmation dialog.
 
@@ -221,6 +221,15 @@ OSM GPX Router relies on crowd-sourced OpenStreetMap data, which may contain ina
 ---
 
 ## Changelog
+
+### v0.4-beta (2026-12-20)
+- **Navigable Open Areas (Parking Lots & Pedestrian Squares):**
+  - Added extraction and map rendering for parking areas (`amenity=parking`) and closed navigable areas (`area=yes`), generating direct straight-line interior chords between perimeter nodes (validated inside the polygon boundary) so auto-routing cuts cleanly from entry to exit without detouring or getting stuck.
+- **Out-and-Back Trail Tip Preservation:**
+  - Added sharp U-turn detection during GPX sampling and restricted short spur-loop pruning (`< 35 m`) strictly to actual network junctions (`degree > 2`), preventing the auto-router from truncating the far end of out-and-back hikes.
+- **Closed-Loop Track Editing & Split Start/Finish Marker:**
+  - Allowed `Start` and `Finish` control points to overlap (`< 3 m`) on closed-loop tracks without deleting either endpoint, displaying a split green/red circle marker when closed and prioritizing `Finish` when dragging or clicking overlapped endpoints.
+
 
 ### v0.3-beta (2026-12-19 — source only)
 - **Reference GPX Overlay (`Load Original GPX...` & `-origtrack`):**
